@@ -1,0 +1,44 @@
+Offline Stable ScoreV2 GUI for Windows x64
+Local experimental build, 2026-12-05
+
+The GUI uses the original local frame decoder, MD5 map lookup, score runner and
+Stable-format frame-block writer. The packed engine is the existing offline
+prototype built against danser-go 0.12.1, commit
+7cd903284017cb216fde596993dfa81dafca7af6. The GUI build adds an output picker,
+progress reporting and a hidden subprocess. It does not change the score rules.
+Keep the corresponding source ZIP with this personal build.
+
+The modified backend in danser-go/ is licensed under GPL version 3.
+See danser-go/LICENSE and runtime/licenses/. This source snapshot includes the
+offline replay entry point and diagnostics, the headless presentation switches
+and the original score algorithms. modules/ contains the linked module source
+archives at the revisions recorded by the existing executable. Go module
+dependencies retain their respective upstream licenses. The GUI, its core
+adapter and packaging additions are provided under GPL-3.0-only. The Python,
+Tcl/Tk, MinGW runtime and BASS binaries retain their own terms. The official
+BASS documentation in runtime/licenses/ covers personal non-commercial use.
+
+Rebuilding (Windows x64):
+1. Install Go 1.27.2 and a 64-bit CGO-capable MinGW-w64 toolchain with gcc and
+   windres. Install Python 3.11+ for the archive packer.
+2. From the extracted source root, copy the three BASS DLLs in runtime/upstream/
+   to danser-go/ for the linker's -lbass, -lbassmix and -lbass_fx flags.
+3. In danser-go/, set CGO_ENABLED=1 and run:
+   go build -buildvcs=false -o ../runtime/upstream/sv2-engine.exe ./cmd/rescore
+   Go normally retrieves the versions in go.mod and go.sum. The linked module
+   sources are also supplied unmodified under modules/.
+4. At the source root run:
+   python pack.py lazer_to_stable_sv2_offline_gui.exe
+   The packer embeds runtime/ as a Windows resource and links launcher.c for
+   the Windows GUI subsystem. It only creates a new output path.
+
+Windows' system tar.exe extracts a per-launch private temporary directory.
+pythonw.exe starts the UI there; the launcher removes the directory on exit.
+Runtime and engine inputs can be inspected or replaced in the source archive.
+The runtime includes CPython/Tk from the existing local replay-editor package
+and the DLLs imported by the headless backend. Game clients are not required
+for conversion. The application expects the local Stable and Lazer beatmap
+roots configured in runtime/sv2_core.py. The input replay is kept intact.
+
+The source archive contains no personal beatmaps, replays, account database,
+or calibration manifests.
