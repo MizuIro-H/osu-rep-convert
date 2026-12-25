@@ -2,10 +2,10 @@ osu-rep-convert — Copyright and Third-Party Notice
 
 Copyright (c) 2026 MizuIro-H
 
-This repository includes a modified version of danser-go:
-Copyright (c) 2018-2026 Sebastian Krajewski (mail@wieku.me)
+This project is licensed under the GNU General Public License v3.0 (GPL-3.0).
+See the LICENSE file in the repository root for the full license text.
 
-Majority of the danser-go project, unless stated otherwise (for example assets
-mentioned in danser-go's CREDITS.md file), is released under the GNU General
-Public License v3.0 (GPL-3.0). See the LICENSE file in the repository root for
-the full GPL-3.0 license text.
+Optional forward conversion (Stable -> Lazer) and Lazer Realm beatmap lookup
+load assemblies from the user's locally installed osu!lazer client (MIT
+License, https://github.com/ppy/osu) at runtime via the system .NET 10 runtime.
+No osu!lazer binaries or game assets are bundled in this repository.

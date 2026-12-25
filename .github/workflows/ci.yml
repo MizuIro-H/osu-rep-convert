@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Ensure GCC is available on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (Get-Command gcc -ErrorAction SilentlyContinue) {
+            Write-Host "gcc found: $((Get-Command gcc).Source)"
+            exit 0
+          }
+          $candidates = @(
+            'C:\mingw64\bin',
+            'C:\msys64\ucrt64\bin',
+            'C:\msys64\mingw64\bin'
+          )
+          foreach ($dir in $candidates) {
+            if (Test-Path (Join-Path $dir 'gcc.exe')) {
+              $dir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+              Write-Host "Added $dir to PATH"
+              exit 0
+            }
+          }
+          choco install mingw --no-progress -y
+          foreach ($dir in $candidates) {
+            if (Test-Path (Join-Path $dir 'gcc.exe')) {
+              $dir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+              exit 0
+            }
+          }
+
+      - name: Build C11 stable-engine
+        run: python build.py stable-engine
+
+      - name: Run unit and engine tests
+        run: python -m unittest discover -s tests -v

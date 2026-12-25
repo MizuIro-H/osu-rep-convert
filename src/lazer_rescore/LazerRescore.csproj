@@ -1,0 +1,50 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <OsuLazerDir Condition="'$(OsuLazerDir)' == ''">$(LOCALAPPDATA)\osulazer\current</OsuLazerDir>
+    <AssemblyName>LazerRescore</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="LazerRescore.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Reference Include="osu!">
+      <HintPath>$(OsuLazerDir)\osu!.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="osu.Game">
+      <HintPath>$(OsuLazerDir)\osu.Game.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="osu.Framework">
+      <HintPath>$(OsuLazerDir)\osu.Framework.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Realm">
+      <HintPath>$(OsuLazerDir)\Realm.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="osu.Game.Rulesets.Osu">
+      <HintPath>$(OsuLazerDir)\osu.Game.Rulesets.Osu.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="osu.Game.Rulesets.Taiko">
+      <HintPath>$(OsuLazerDir)\osu.Game.Rulesets.Taiko.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="osu.Game.Rulesets.Catch">
+      <HintPath>$(OsuLazerDir)\osu.Game.Rulesets.Catch.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="osu.Game.Rulesets.Mania">
+      <HintPath>$(OsuLazerDir)\osu.Game.Rulesets.Mania.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+</Project>
