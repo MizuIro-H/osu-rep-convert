@@ -169,7 +169,20 @@ def lzma_decompress_bounded(blob: bytes, limit: int) -> bytes:
         raise ValueError('解压后的数据超过大小上限。')
     decoder = lzma.LZMADecompressor(format=lzma.FORMAT_ALONE, memlimit=128 * 1024 * 1024)
     max_len = (limit + 1) if unknown else min(declared, sys.maxsize)
-    raw = decoder.decompress(blob, max_length=max_len)
+    try:
+        raw = decoder.decompress(blob, max_length=max_len)
+    except lzma.LZMAError:
+        if unknown:
+            raise
+        # Newer liblzma (e.g. CPython 3.12.10 on Windows) rejects FORMAT_ALONE streams
+        # that declare a known uncompressed size while still carrying an EOS marker.
+        # Retry with the unknown-size header and enforce the original declared length.
+        patched = blob[:5] + b'\xff' * 8 + blob[13:]
+        decoder = lzma.LZMADecompressor(format=lzma.FORMAT_ALONE, memlimit=128 * 1024 * 1024)
+        raw = decoder.decompress(patched, max_length=declared + 1)
+        if len(raw) != declared or not decoder.eof:
+            raise ValueError('LZMA 数据长度不符。')
+        return raw
     if unknown:
         if len(raw) > limit or not decoder.eof:
             raise ValueError('LZMA 数据超过上限或不完整。')
