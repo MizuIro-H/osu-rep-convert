@@ -4,10 +4,8 @@
 from __future__ import annotations
 
 import argparse
-from decimal import Decimal
 import json
 from pathlib import Path
-import sys
 
 from osu_rep_convert.lazer_engine import convert_to_lazer
 from osu_rep_convert.mod_policy import format_replay_mods
@@ -30,7 +28,9 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument('-o', '--output', type=Path, help='Output file (for --edit) or directory')
     parser.add_argument('--map', type=Path, help='Explicit .osu or .osz beatmap path')
     parser.add_argument('--target', choices=('V1', 'V2'), default='V2', help='Stable scoring ruleset')
-    parser.add_argument('--append-nf', action='store_true', help='Append No Fail for Stable export')
+    nf_grp = parser.add_mutually_exclusive_group()
+    nf_grp.add_argument('--nf', '--append-nf', dest='nf', action='store_true', help='Enable No Fail mod')
+    nf_grp.add_argument('--no-nf', action='store_true', help='Disable No Fail mod')
     cl_grp = parser.add_mutually_exclusive_group()
     cl_grp.add_argument('--cl', action='store_true', help='Enable Classic mod (Lazer)')
     cl_grp.add_argument('--no-cl', action='store_true', help='Disable Classic mod (Lazer)')
@@ -39,7 +39,6 @@ def _build_parser() -> argparse.ArgumentParser:
     hd_grp.add_argument('--hd', action='store_true', help='Enable Hidden mod')
     hd_grp.add_argument('--no-hd', action='store_true', help='Disable Hidden mod')
     parser.add_argument('--rate-mod', choices=('DT', 'NC'), help='Switch DT/NC mod')
-    parser.add_argument('--multiplier', default='1', help='Score multiplier for --edit')
     parser.add_argument('--convert-header', action='store_true', help='Convert Stable container header to Lazer in --edit')
     return parser
 
@@ -60,6 +59,7 @@ def main(argv: list[str] | None = None) -> int:
 
     replay = Replay.open(args.replay)
     hd_override: bool | None = True if args.hd else (False if args.no_hd else None)
+    nf_override: bool | None = True if args.nf else (False if args.no_nf else None)
     cl_override: bool | None = True if args.cl else (False if args.no_cl else None)
 
     if args.info:
@@ -95,7 +95,7 @@ def main(argv: list[str] | None = None) -> int:
             out_dir,
             args.target,
             username=args.username,
-            append_nf=args.append_nf,
+            nf=nf_override,
             hd=hd_override,
             rate_mod=args.rate_mod,
             beatmap_path=args.map,
@@ -113,6 +113,7 @@ def main(argv: list[str] | None = None) -> int:
             username=args.username,
             hd=hd_override,
             cl=cl_override,
+            nf=nf_override,
             rate_mod=args.rate_mod,
             beatmap_path=args.map,
         )
@@ -137,7 +138,7 @@ def main(argv: list[str] | None = None) -> int:
             username=replay.username if args.username is None else args.username,
             hd=replay.hd if hd_override is None else hd_override,
             cl=edit_cl,
-            multiplier=Decimal(args.multiplier),
+            nf=nf_override,
             convert_to_lazer=args.convert_header,
             rate_mod=args.rate_mod,
             unique=(args.output is None),

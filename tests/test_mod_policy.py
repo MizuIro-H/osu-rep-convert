@@ -95,6 +95,9 @@ class TestModPolicy(unittest.TestCase):
 
         sr_dt = _stable_replay(DT)
         self.assertEqual(resolve_stable_target_mods(sr_dt, 'V2', rate_mod='NC'), DT | NC | V2)
+        sr_nf = _stable_replay(HD | NF)
+        self.assertEqual(resolve_stable_target_mods(sr_nf, 'V1', nf=False), HD)
+        self.assertEqual(resolve_stable_target_mods(_stable_replay(HD), 'V2', nf=True), HD | NF | V2)
 
         lr = _lazer_replay(
             EZ | HT | FL | SO | V2,

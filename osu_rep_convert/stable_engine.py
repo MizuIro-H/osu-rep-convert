@@ -100,6 +100,7 @@ def convert_to_stable(
     *,
     username: str | None = None,
     append_nf: bool = False,
+    nf: bool | None = None,
     hd: bool | None = None,
     rate_mod: str | None = None,
     beatmap_path: Path | None = None,
@@ -112,7 +113,7 @@ def convert_to_stable(
         raise ValueError('请选择游戏谱面目录以外的输出文件夹。')
 
     target_mods = resolve_stable_target_mods(
-        replay, target, append_nf=append_nf, hd=hd, rate_mod=rate_mod
+        replay, target, append_nf=append_nf, nf=nf, hd=hd, rate_mod=rate_mod
     )
     report = on_stage or (lambda _msg: None)
 

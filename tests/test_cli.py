@@ -124,6 +124,32 @@ class TestCliEdit(unittest.TestCase):
             self.assertNotEqual(default_out, cl_out)
             self.assertTrue(Replay.open(cl_out).cl)
 
+    def test_edit_auto_scales_hd_and_nf(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / 'nm.osr'
+            src.write_bytes(encode_stable_bytes(
+                mode=0,
+                version=DEFAULT_STABLE_VERSION,
+                beatmap_hash='b' * 32,
+                username='Player',
+                stats=(10, 0, 0, 2, 0, 0, 1000, 10, 1),
+                mods=0,
+                hp='',
+                timestamp=_dotnet_ticks(datetime(2025, 3, 1, 8, 0, 0)),
+                frames=lzma_compress_for_osu(b'0|256|192|0,-12345|0|0|0'),
+            ))
+
+            hd_nf_out = Path(self._run([str(src), '--edit', '--hd', '--nf']))
+            hd_nf = Replay.open(hd_nf_out)
+            self.assertTrue(hd_nf.hd and hd_nf.nf)
+            self.assertEqual(hd_nf.stats[6], 530)
+
+            reverted = Path(self._run([str(hd_nf_out), '--edit', '--no-hd', '--no-nf']))
+            rev = Replay.open(reverted)
+            self.assertFalse(rev.hd or rev.nf)
+            self.assertEqual(rev.stats[6], 1000)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -18,6 +18,7 @@ from osu_rep_convert.osr import (
     DOTNET_EPOCH,
     DT_LEGACY_BIT,
     HD_LEGACY_BIT,
+    LAZER_MULTIPLIER_V2_VERSION,
     LAZER_WITH_METADATA,
     NC_LEGACY_BIT,
     NO_FAIL_LEGACY_BIT,
@@ -25,6 +26,7 @@ from osu_rep_convert.osr import (
     STAT_FMT,
     V1_SCORE_LIMIT,
     Replay,
+    compute_mod_score_ratio,
     encode_stable_bytes,
     infer_lazer_hash,
     lazer_hash,
@@ -51,6 +53,8 @@ def _sample_frames() -> bytes:
 
 def _make_lazer_osr(
     *,
+    mode: int = 0,
+    version: int = LAZER_WITH_METADATA,
     username: str = 'Alice',
     offset_minutes: int = 8 * 60,
     use_local_in_hash: bool = True,
@@ -73,7 +77,7 @@ def _make_lazer_osr(
     }
     meta_bytes = json.dumps(meta, indent=2, ensure_ascii=False).encode('utf-8')
     out = io.BytesIO()
-    out.write(struct.pack('<Bi', 0, LAZER_WITH_METADATA))
+    out.write(struct.pack('<Bi', mode, version))
     write_string(out, 'a' * 32)
     write_string(out, username)
     write_string(out, rhash)
@@ -181,7 +185,7 @@ class TestOsrCodec(unittest.TestCase):
     def test_save_edited_lazer_and_stable_convert_header(self) -> None:
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
-            # Lazer rename + HD off + DT -> NC (strip adjust_pitch) + multiplier
+            # Lazer rename + HD off (Lazer V1 calc: / 1.06) + DT -> NC (strip adjust_pitch)
             lazer_raw = _make_lazer_osr(
                 username='OldName',
                 legacy_mods=SCORE_V2_LEGACY_BIT | HD_LEGACY_BIT | DT_LEGACY_BIT,
@@ -189,7 +193,7 @@ class TestOsrCodec(unittest.TestCase):
                     {'acronym': 'HD'},
                     {'acronym': 'DT', 'settings': {'speed_change': 1.5, 'adjust_pitch': False}},
                 ],
-                stats=(10, 0, 0, 5, 0, 0, 1005, 10, 1),
+                stats=(10, 0, 0, 5, 0, 0, 1060, 10, 1),
             )
             src = root / 'src_lazer.osr'
             src.write_bytes(lazer_raw)
@@ -203,13 +207,12 @@ class TestOsrCodec(unittest.TestCase):
                 username='NewName',
                 hd=False,
                 cl=False,
-                multiplier=Decimal('0.5'),  # 1005 * 0.5 = 502.5 -> ROUND_HALF_EVEN -> 502
                 rate_mod='NC',
             )
             out = Replay.open(saved)
             self.assertEqual(out.username, 'NewName')
             self.assertFalse(out.hd)
-            self.assertEqual(out.stats[6], 502)
+            self.assertEqual(out.stats[6], 1000)
             self.assertEqual(out.legacy_mods, SCORE_V2_LEGACY_BIT | DT_LEGACY_BIT | NC_LEGACY_BIT)
             nc_mod = next(m for m in out.old_mods if m['acronym'] == 'NC')
             self.assertNotIn('adjust_pitch', nc_mod.get('settings', {}))
@@ -228,7 +231,7 @@ class TestOsrCodec(unittest.TestCase):
             )
             self.assertEqual(dup.name, 'edited_2.osr')
 
-            # Stable -> Lazer metadata container conversion (strip V2/NF, keep companion bits)
+            # Stable -> Lazer metadata container conversion (strip V2, map NF, keep companion bits)
             frames = _sample_frames()
             ticks = _dotnet_ticks(datetime(2025, 3, 1, 8, 0, 0))
             stable_raw = encode_stable_bytes(
@@ -237,7 +240,7 @@ class TestOsrCodec(unittest.TestCase):
                 beatmap_hash='b' * 32,
                 username='StableUser',
                 stats=(50, 4, 1, 10, 2, 1, 999999, 40, 0),
-                mods=SCORE_V2_LEGACY_BIT | NO_FAIL_LEGACY_BIT | NC_LEGACY_BIT | PF_LEGACY_BIT,
+                mods=SCORE_V2_LEGACY_BIT | NO_FAIL_LEGACY_BIT | NC_LEGACY_BIT,
                 hp='0|1.0',
                 timestamp=ticks,
                 frames=frames,
@@ -256,10 +259,26 @@ class TestOsrCodec(unittest.TestCase):
             self.assertFalse(c_rep.is_stable)
             self.assertEqual(c_rep.version, LAZER_WITH_METADATA)
             self.assertEqual(c_rep.timestamp, ticks)
-            self.assertEqual(c_rep.legacy_mods, NC_LEGACY_BIT | DT_LEGACY_BIT | PF_LEGACY_BIT | SD_LEGACY_BIT)
+            self.assertEqual(c_rep.legacy_mods, NO_FAIL_LEGACY_BIT | NC_LEGACY_BIT | DT_LEGACY_BIT)
             acrs = {m['acronym'] for m in c_rep.old_mods}
-            self.assertEqual(acrs, {'CL', 'NC', 'PF'})
+            self.assertEqual(acrs, {'CL', 'NF', 'NC'})
             self.assertEqual(c_rep.info['statistics'], {'great': 50, 'ok': 4, 'meh': 1, 'miss': 1})
+
+            # Removing NF on a PF replay succeeds; adding NF conflicts with SD/PF
+            pf_raw = encode_stable_bytes(
+                mode=0,
+                version=DEFAULT_STABLE_VERSION,
+                beatmap_hash='b' * 32,
+                username='StableUser',
+                stats=(50, 0, 0, 10, 0, 0, 999999, 50, 1),
+                mods=PF_LEGACY_BIT | SD_LEGACY_BIT,
+                hp='0|1.0',
+                timestamp=ticks,
+                frames=frames,
+            )
+            pf_rep = Replay.from_bytes(pf_raw, path=root / 'pf.osr')
+            with self.assertRaises(ValueError):
+                pf_rep.save_edited(root / 'pf_nf.osr', username='StableUser', hd=False, cl=True, nf=True)
 
             patched = patch_timestamp_bytes(c_rep.data, c_rep.timestamp_at, ticks + 10_000_000)
             self.assertEqual(Replay.from_bytes(patched).timestamp, ticks + 10_000_000)
@@ -276,6 +295,85 @@ class TestOsrCodec(unittest.TestCase):
             self.assertEqual(sr2.username, 'RenamedStable')
             self.assertEqual(sr2.legacy_mods, HD_LEGACY_BIT | SCORE_V2_LEGACY_BIT)
             self.assertEqual(hashlib.md5(sr2.frames).digest(), hashlib.md5(frames).digest())
+
+    def test_auto_score_multipliers_all_rulesets(self) -> None:
+        frames = _sample_frames()
+        ticks = _dotnet_ticks(datetime(2025, 5, 1, 12, 0, 0))
+
+        # Stable ScoreV1 (std): HD 1.06, NF 0.5
+        s_v1 = Replay.from_bytes(encode_stable_bytes(
+            mode=0, version=DEFAULT_STABLE_VERSION, beatmap_hash='c' * 32, username='U',
+            stats=(10, 0, 0, 2, 0, 0, 1000, 10, 1), mods=0, hp='', timestamp=ticks, frames=frames,
+        ))
+        self.assertEqual(compute_mod_score_ratio(s_v1, hd=True, nf=False, cl=True), (Decimal('1.06'), Decimal('1')))
+        self.assertEqual(compute_mod_score_ratio(s_v1, hd=False, nf=True, cl=True), (Decimal('0.5'), Decimal('1')))
+        with TemporaryDirectory() as tmp:
+            p = s_v1.save_edited(Path(tmp) / 'v1.osr', username='U', hd=True, cl=True, nf=True)
+            r = Replay.open(p)
+            self.assertEqual(r.stats[6], 530)  # 1000 * 1.06 * 0.5
+            self.assertTrue(r.hd and r.nf)
+            # Revert back -> exact 1000
+            p2 = r.save_edited(Path(tmp) / 'v1_back.osr', username='U', hd=False, cl=True, nf=False)
+            self.assertEqual(Replay.open(p2).stats[6], 1000)
+
+        # Stable ScoreV2 (std): HD 1.06, NF 1.0
+        s_v2 = Replay.from_bytes(encode_stable_bytes(
+            mode=0, version=DEFAULT_STABLE_VERSION, beatmap_hash='c' * 32, username='U',
+            stats=(10, 0, 0, 2, 0, 0, 1_000_000, 10, 1), mods=SCORE_V2_LEGACY_BIT, hp='', timestamp=ticks, frames=frames,
+        ))
+        self.assertEqual(compute_mod_score_ratio(s_v2, hd=False, nf=True, cl=True), (Decimal('1'), Decimal('1')))
+        self.assertEqual(compute_mod_score_ratio(s_v2, hd=True, nf=True, cl=True), (Decimal('1.06'), Decimal('1')))
+        # Catch ScoreV2 HD = 1.0, Mania V1 HD = 1.0
+        s_catch_v2 = Replay.from_bytes(encode_stable_bytes(
+            mode=2, version=DEFAULT_STABLE_VERSION, beatmap_hash='c' * 32, username='U',
+            stats=(10, 0, 0, 0, 0, 0, 1_000_000, 10, 1), mods=SCORE_V2_LEGACY_BIT, hp='', timestamp=ticks, frames=frames,
+        ))
+        self.assertEqual(compute_mod_score_ratio(s_catch_v2, hd=True, nf=True, cl=True), (Decimal('1'), Decimal('1')))
+        s_mania_v1 = Replay.from_bytes(encode_stable_bytes(
+            mode=3, version=DEFAULT_STABLE_VERSION, beatmap_hash='c' * 32, username='U',
+            stats=(10, 0, 0, 0, 0, 0, 1_000_000, 10, 1), mods=0, hp='', timestamp=ticks, frames=frames,
+        ))
+        self.assertEqual(compute_mod_score_ratio(s_mania_v1, hd=True, nf=False, cl=True), (Decimal('1'), Decimal('1')))
+
+        # Lazer < 30000017 (std V1 calc): HD 1.06, NF 0.5, CL 0.96
+        lz_v1 = Replay.from_bytes(_make_lazer_osr(
+            mode=0, version=30000001, legacy_mods=0, info_mods=[{'acronym': 'CL'}],
+            stats=(10, 0, 0, 2, 0, 0, 960_000, 10, 1),
+        ))
+        with TemporaryDirectory() as tmp:
+            p = lz_v1.save_edited(Path(tmp) / 'lz1.osr', username='Alice', hd=True, cl=False, nf=True)
+            self.assertEqual(Replay.open(p).stats[6], 530_000)  # 960000 / 0.96 * 1.06 * 0.5
+
+        # Lazer >= 30000017 (std V2 calc): HD 1.04, only_fade 1.02, w/ BL 1.0, NF 0.5, CL 0.96 / 0.985
+        lz_v2_nm = Replay.from_bytes(_make_lazer_osr(
+            mode=0, version=LAZER_MULTIPLIER_V2_VERSION, legacy_mods=0, info_mods=[],
+            stats=(10, 0, 0, 2, 0, 0, 824_941, 10, 1),
+        ))
+        with TemporaryDirectory() as tmp:
+            p_hd = lz_v2_nm.save_edited(Path(tmp) / 'lz2_hd.osr', username='Alice', hd=True, cl=False)
+            self.assertEqual(Replay.open(p_hd).stats[6], 857_939)
+            p_back = Replay.open(p_hd).save_edited(Path(tmp) / 'lz2_back.osr', username='Alice', hd=False, cl=False)
+            self.assertEqual(Replay.open(p_back).stats[6], 824_941)
+
+        lz_v2_of = Replay.from_bytes(_make_lazer_osr(
+            mode=0, version=LAZER_MULTIPLIER_V2_VERSION, legacy_mods=HD_LEGACY_BIT,
+            info_mods=[
+                {'acronym': 'HD', 'settings': {'only_fade_approach_circles': True}},
+                {'acronym': 'CL', 'settings': {'classic_note_lock': True}},
+            ],
+            stats=(10, 0, 0, 2, 0, 0, 1_004_700, 10, 1),
+        ))
+        self.assertEqual(
+            compute_mod_score_ratio(lz_v2_of, hd=False, nf=False, cl=False),
+            (Decimal('1'), Decimal('1.02') * Decimal('0.985')),
+        )
+
+        lz_v2_bl = Replay.from_bytes(_make_lazer_osr(
+            mode=0, version=LAZER_MULTIPLIER_V2_VERSION, legacy_mods=0,
+            info_mods=[{'acronym': 'BL'}],
+            stats=(10, 0, 0, 2, 0, 0, 1_240_000, 10, 1),
+        ))
+        self.assertEqual(compute_mod_score_ratio(lz_v2_bl, hd=True, nf=False, cl=False), (Decimal('1'), Decimal('1')))
 
 
 if __name__ == '__main__':

@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-from decimal import Decimal, InvalidOperation
 import lzma
 import os
 from pathlib import Path
@@ -14,7 +13,13 @@ from tkinter import BooleanVar, StringVar, Tk, filedialog, messagebox, ttk
 from osu_rep_convert.beatmaps import BeatmapNotFound, find_lazer_engine, is_protected_game_dir
 from osu_rep_convert.lazer_engine import LazerRescoreJob
 from osu_rep_convert.mod_policy import format_replay_mods
-from osu_rep_convert.osr import RATE_MODS, SCORE_V2_LEGACY_BIT, Replay
+from osu_rep_convert.osr import (
+    LAZER_MULTIPLIER_V2_VERSION,
+    RATE_MODS,
+    SCORE_V2_LEGACY_BIT,
+    Replay,
+    compute_mod_score_ratio,
+)
 from osu_rep_convert.stable_engine import convert_to_stable
 
 MODE_NAMES = ('osu!standard', 'osu!taiko', 'osu!catch', 'osu!mania')
@@ -36,15 +41,18 @@ class ReplayConverterApp:
         self.summary_label = StringVar(value='')
         self.username = StringVar()
         self.hd = BooleanVar()
+        self.nf = BooleanVar()
         self.rate_mod = StringVar()
         self.output_dir = StringVar()
         self.lazer_cl = BooleanVar(value=False)
         self.stable_target = StringVar(value='V2')
-        self.stable_nf = BooleanVar(value=False)
         self.meta_convert_lazer = BooleanVar(value=False)
-        self.multiplier = StringVar(value='1')
+        self.score_preview = StringVar(value='分数自动换算：按当前计分规则计算')
         self.status = StringVar(value='请选择一个 osu! Stable 或 Lazer 的 .osr 回放文件。')
         self.details = StringVar(value='')
+
+        for var in (self.hd, self.nf, self.lazer_cl, self.meta_convert_lazer):
+            var.trace_add('write', lambda *_args: self._update_score_preview())
 
         root.title('osu! 回放转换与编辑器')
         root.minsize(640, 560)
@@ -68,16 +76,23 @@ class ReplayConverterApp:
         self.open_btn = ttk.Button(header, text='打开 .osr…', command=self.open_file)
         self.open_btn.grid(row=0, column=1, sticky='e')
 
+        ttk.Label(
+            panel,
+            text='提示：本工具面向本地回放转换与整理，并非为作弊或回放分析设计（不修改时间戳与操作帧）。',
+            foreground='#555555',
+            wraplength=580,
+        ).grid(row=1, column=0, sticky='w', pady=(4, 8))
+
         ttk.Label(panel, textvariable=self.source_label, font=('TkDefaultFont', 10, 'bold'), wraplength=580).grid(
-            row=1, column=0, sticky='w', pady=(10, 2)
+            row=2, column=0, sticky='w', pady=(2, 2)
         )
         ttk.Label(panel, textvariable=self.summary_label, wraplength=580).grid(
-            row=2, column=0, sticky='w', pady=(0, 12)
+            row=3, column=0, sticky='w', pady=(0, 12)
         )
 
         # Common settings
         common = ttk.LabelFrame(panel, text='通用编辑与输出位置', padding=12)
-        common.grid(row=3, column=0, sticky='ew')
+        common.grid(row=4, column=0, sticky='ew')
         common.columnconfigure(1, weight=1)
 
         ttk.Label(common, text='玩家名').grid(row=0, column=0, sticky='w', padx=(0, 10))
@@ -88,7 +103,9 @@ class ReplayConverterApp:
         mod_row = ttk.Frame(common)
         mod_row.grid(row=1, column=1, columnspan=2, sticky='w', pady=(10, 0))
         self.hd_check = ttk.Checkbutton(mod_row, text='HD · Hidden', variable=self.hd, state='disabled')
-        self.hd_check.pack(side='left', padx=(0, 16))
+        self.hd_check.pack(side='left', padx=(0, 14))
+        self.nf_check = ttk.Checkbutton(mod_row, text='NF · No Fail', variable=self.nf, state='disabled')
+        self.nf_check.pack(side='left', padx=(0, 14))
         ttk.Label(mod_row, text='倍速').pack(side='left', padx=(0, 6))
         self.rate_choice = ttk.Combobox(
             mod_row, textvariable=self.rate_mod, values=RATE_MODS, width=10, state='disabled'
@@ -109,7 +126,7 @@ class ReplayConverterApp:
 
         # Action 1: Convert to Lazer
         lazer_box = ttk.LabelFrame(panel, text='转为 Lazer（使用本机 osu!lazer 引擎重算 · 保留原时间戳）', padding=12)
-        lazer_box.grid(row=4, column=0, sticky='ew', pady=(12, 0))
+        lazer_box.grid(row=5, column=0, sticky='ew', pady=(12, 0))
         lazer_box.columnconfigure(0, weight=1)
         self.lazer_cl_check = ttk.Checkbutton(
             lazer_box, text='启用 CL · Classic 模组', variable=self.lazer_cl, state='disabled'
@@ -122,7 +139,7 @@ class ReplayConverterApp:
 
         # Action 2: Convert to Stable
         stable_box = ttk.LabelFrame(panel, text='转为 Stable（内置 C 离线判分引擎 · 仅 osu!standard）', padding=12)
-        stable_box.grid(row=5, column=0, sticky='ew', pady=(10, 0))
+        stable_box.grid(row=6, column=0, sticky='ew', pady=(10, 0))
         stable_box.columnconfigure(0, weight=1)
         stable_opts = ttk.Frame(stable_box)
         stable_opts.grid(row=0, column=0, sticky='w')
@@ -133,19 +150,15 @@ class ReplayConverterApp:
             stable_opts, text='ScoreV1', variable=self.stable_target, value='V1', state='disabled'
         )
         self.sv2_radio.pack(side='left')
-        self.sv1_radio.pack(side='left', padx=(10, 16))
-        self.stable_nf_check = ttk.Checkbutton(
-            stable_opts, text='追加 NF · No Fail', variable=self.stable_nf, state='disabled'
-        )
-        self.stable_nf_check.pack(side='left')
+        self.sv1_radio.pack(side='left', padx=(10, 0))
         self.to_stable_btn = ttk.Button(
             stable_box, text='转为 Stable 并保存', command=self.start_stable, state='disabled'
         )
         self.to_stable_btn.grid(row=0, column=1, sticky='e')
 
         # Action 3: Metadata-only save
-        meta_box = ttk.LabelFrame(panel, text='仅修改元数据（不重算）', padding=12)
-        meta_box.grid(row=6, column=0, sticky='ew', pady=(10, 0))
+        meta_box = ttk.LabelFrame(panel, text='仅修改元数据（不重算 · 按游戏倍率自动换算分数）', padding=12)
+        meta_box.grid(row=7, column=0, sticky='ew', pady=(10, 0))
         meta_box.columnconfigure(0, weight=1)
         meta_opts = ttk.Frame(meta_box)
         meta_opts.grid(row=0, column=0, sticky='w')
@@ -157,9 +170,7 @@ class ReplayConverterApp:
             state='disabled',
         )
         self.meta_convert_check.pack(side='left', padx=(0, 14))
-        ttk.Label(meta_opts, text='分数倍率').pack(side='left', padx=(0, 6))
-        self.mult_entry = ttk.Entry(meta_opts, textvariable=self.multiplier, width=8, state='disabled')
-        self.mult_entry.pack(side='left')
+        ttk.Label(meta_opts, textvariable=self.score_preview, foreground='#444444').pack(side='left')
         self.meta_save_btn = ttk.Button(
             meta_box, text='另存为…', command=self.save_metadata, state='disabled'
         )
@@ -167,9 +178,9 @@ class ReplayConverterApp:
 
         # Progress & status
         self.bar = ttk.Progressbar(panel, mode='indeterminate')
-        self.bar.grid(row=7, column=0, sticky='ew', pady=(14, 6))
+        self.bar.grid(row=8, column=0, sticky='ew', pady=(14, 6))
         status_row = ttk.Frame(panel)
-        status_row.grid(row=8, column=0, sticky='ew')
+        status_row.grid(row=9, column=0, sticky='ew')
         status_row.columnconfigure(0, weight=1)
         ttk.Label(status_row, textvariable=self.status, wraplength=480).grid(row=0, column=0, sticky='w')
         self.open_out_btn = ttk.Button(
@@ -177,7 +188,7 @@ class ReplayConverterApp:
         )
         self.open_out_btn.grid(row=0, column=1, sticky='e', padx=(8, 0))
         ttk.Label(panel, textvariable=self.details, wraplength=580, justify='left').grid(
-            row=9, column=0, sticky='w', pady=(4, 0)
+            row=10, column=0, sticky='w', pady=(4, 0)
         )
 
     @property
@@ -190,11 +201,11 @@ class ReplayConverterApp:
         self.open_btn.configure(state='normal' if enabled else 'disabled')
         self.name_entry.configure(state=state_if_loaded)
         self.hd_check.configure(state=state_if_loaded)
+        self.nf_check.configure(state=state_if_loaded)
         self.reset_dir_btn.configure(state=state_if_loaded)
         self.pick_dir_btn.configure(state=state_if_loaded)
         self.to_lazer_btn.configure(state=state_if_loaded)
         self.lazer_cl_check.configure(state=state_if_loaded)
-        self.mult_entry.configure(state=state_if_loaded)
         self.meta_save_btn.configure(state=state_if_loaded)
 
         has_rate = enabled and r is not None and r.rate_mod is not None
@@ -203,13 +214,31 @@ class ReplayConverterApp:
         std_ready = 'normal' if (enabled and r is not None and r.mode == 0) else 'disabled'
         self.sv2_radio.configure(state=std_ready)
         self.sv1_radio.configure(state=std_ready)
-        self.stable_nf_check.configure(state=std_ready)
         self.to_stable_btn.configure(state=std_ready)
 
         self.meta_convert_check.configure(
             state='normal' if (enabled and r is not None and r.is_stable) else 'disabled'
         )
         self.open_out_btn.configure(state='normal' if (enabled and self.last_output is not None) else 'disabled')
+
+    def _update_score_preview(self) -> None:
+        r = self.replay
+        if r is None:
+            self.score_preview.set('分数自动换算：按当前计分规则计算')
+            return
+        if self.nf.get() and r.has_sudden_death:
+            self.score_preview.set('NF 与 SD / PF 互斥')
+            return
+        num, den = compute_mod_score_ratio(r, hd=self.hd.get(), nf=self.nf.get(), cl=self.lazer_cl.get())
+        if r.is_stable:
+            scheme = 'Stable V2' if (r.legacy_mods & SCORE_V2_LEGACY_BIT) else 'Stable V1 近似'
+        else:
+            scheme = 'Lazer V2' if r.version >= LAZER_MULTIPLIER_V2_VERSION else 'Lazer V1'
+        if num == den:
+            self.score_preview.set(f'分数保持不变（{scheme}）')
+        else:
+            ratio = float(num) / float(den)
+            self.score_preview.set(f'自动倍率：×{ratio:g}（{scheme}）')
 
     def _sync_meta_format(self) -> None:
         if self.replay and self.replay.is_stable and self.meta_convert_lazer.get():
@@ -281,13 +310,13 @@ class ReplayConverterApp:
         )
         self.username.set(replay.username or '')
         self.hd.set(replay.hd)
+        self.nf.set(replay.nf)
         self.lazer_cl.set(False if replay.is_stable else replay.cl)
         rm = replay.rate_mod
         self.rate_mod.set(rm['acronym'] if rm else '无 DT / NC')
         self.meta_convert_lazer.set(False)
-        self.multiplier.set('1')
-        self.stable_nf.set(False)
         self.stable_target.set('V2')
+        self._update_score_preview()
         self._sync_output_dir()
         self.details.set('')
         self.status.set('已载入。可调整设置后转为 Lazer、转为 Stable 或仅保存元数据。')
@@ -314,15 +343,6 @@ class ReplayConverterApp:
     def save_metadata(self) -> None:
         if self.replay is None or self.busy:
             return
-        try:
-            multiplier = Decimal(self.multiplier.get().strip())
-            if not multiplier.is_finite() or multiplier <= 0:
-                raise InvalidOperation
-        except InvalidOperation:
-            messagebox.showerror('分数倍率无效', '请输入大于 0 的数字，例如 1 或 1.04。', parent=self.root)
-            self.mult_entry.focus_set()
-            return
-
         source = self.replay.path
         convert = self.meta_convert_lazer.get()
         suffix = 'lazer_meta' if convert else 'edited'
@@ -344,7 +364,7 @@ class ReplayConverterApp:
                 username=self._resolved_username(),
                 hd=self.hd.get(),
                 cl=self.lazer_cl.get(),
-                multiplier=multiplier,
+                nf=self.nf.get(),
                 convert_to_lazer=convert,
                 rate_mod=self._resolved_rate_mod(),
             )
@@ -386,13 +406,14 @@ class ReplayConverterApp:
             self._resolved_username(),
             self.hd.get(),
             self.lazer_cl.get(),
+            self.nf.get(),
             self._resolved_rate_mod(),
         )
         self._launch_lazer(None)
 
     def _launch_lazer(self, beatmap: Path | None) -> None:
         assert self.lazer_options is not None
-        replay, dest, engine, username, hd, cl, rate_mod = self.lazer_options
+        replay, dest, engine, username, hd, cl, nf, rate_mod = self.lazer_options
         try:
             self.lazer_job = LazerRescoreJob(
                 replay,
@@ -402,6 +423,7 @@ class ReplayConverterApp:
                 username=username,
                 hd=hd,
                 cl=cl,
+                nf=nf,
                 rate_mod=rate_mod,
                 unique=True,
                 simulation_step=1.0,
@@ -482,7 +504,7 @@ class ReplayConverterApp:
             'output_dir': output_dir,
             'target': target,
             'username': self._resolved_username(),
-            'append_nf': self.stable_nf.get(),
+            'nf': self.nf.get() if self.nf.get() != self.replay.nf else None,
             'hd': self.hd.get() if self.hd.get() != self.replay.hd else None,
             'rate_mod': self._resolved_rate_mod() if self.replay.rate_mod is not None else None,
         }

@@ -90,6 +90,7 @@ def resolve_stable_target_mods(
     target: str,
     *,
     append_nf: bool = False,
+    nf: bool | None = None,
     hd: bool | None = None,
     rate_mod: str | None = None,
 ) -> int:
@@ -161,7 +162,9 @@ def resolve_stable_target_mods(
         bits = (bits | DT) & ~NC
         if rate_mod == 'NC':
             bits |= NC
-    if append_nf:
+    if nf is not None:
+        bits = (bits | NF) if nf else (bits & ~NF)
+    elif append_nf:
         bits |= NF
 
     for a, b, label in ((EZ, HR, 'EZ / HR'), (HT, DT, 'HT / DT 或 NC'), (NF, SD, 'NF / SD 或 PF')):

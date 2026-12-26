@@ -18,13 +18,17 @@ from tempfile import NamedTemporaryFile
 
 NO_FAIL_LEGACY_BIT = 1 << 0
 HD_LEGACY_BIT = 1 << 3
+SD_LEGACY_BIT = 1 << 5
 DT_LEGACY_BIT = 1 << 6
 NC_LEGACY_BIT = 1 << 9
+PF_LEGACY_BIT = 1 << 14
 SCORE_V2_LEGACY_BIT = 1 << 29
 
 RATE_MODS = ('DT', 'NC')
 LAZER_FIRST_VERSION = 30000000
 LAZER_WITH_METADATA = 30000001
+LAZER_MULTIPLIER_V2_VERSION = 30000017
+_LAZER_V2_HD_TIMING_MODS = frozenset({'WG', 'GR', 'DF', 'RP', 'DP'})
 STABLE_ONLINE_ID_INT32 = 20121008
 STABLE_ONLINE_ID_INT64 = 20140721
 DEFAULT_STABLE_VERSION = 20260101
@@ -40,7 +44,7 @@ STAT_FMT = '<6HiHB'
 STAT_SIZE = struct.calcsize(STAT_FMT)
 
 COMMON_LEGACY_MODS = {
-    1: 'EZ', 3: 'HD', 4: 'HR', 5: 'SD', 6: 'DT', 8: 'HT',
+    0: 'NF', 1: 'EZ', 3: 'HD', 4: 'HR', 5: 'SD', 6: 'DT', 8: 'HT',
     9: 'NC', 10: 'FL', 11: 'AT', 14: 'PF', 22: 'CN',
 }
 RULESET_LEGACY_MODS = (
@@ -253,6 +257,99 @@ def write_replay_atomic(destination: Path, data: bytes | memoryview, *, unique: 
             temp_path.unlink(missing_ok=True)
 
 
+def _lazer_hd_mult(mode: int, is_v2_calc: bool, settings: dict, other_acrs: set[str]) -> Decimal:
+    if mode == 0:
+        if is_v2_calc:
+            if 'BL' in other_acrs:
+                return Decimal('1')
+            value = Decimal('1.04')
+            if settings.get('only_fade_approach_circles') is True:
+                value -= Decimal('0.02')
+            if other_acrs & _LAZER_V2_HD_TIMING_MODS:
+                value -= Decimal('0.02')
+            return value
+        return Decimal('1.06') if not settings.get('only_fade_approach_circles') else Decimal('1')
+    if mode in (1, 2):
+        return Decimal('1.06') if not settings or all(not v for v in settings.values()) else Decimal('1')
+    return Decimal('1')
+
+
+def _lazer_cl_mult(mode: int, is_v2_calc: bool, settings: dict) -> Decimal:
+    if mode == 0:
+        if is_v2_calc:
+            return Decimal('0.985') if settings.get('classic_note_lock') is True else Decimal('0.96')
+        return Decimal('0.96')
+    return Decimal('0.96') if not is_v2_calc else Decimal('1')
+
+
+def compute_mod_score_ratio(
+    replay: Replay,
+    *,
+    hd: bool,
+    nf: bool,
+    cl: bool,
+) -> tuple[Decimal, Decimal]:
+    """Return exact (numerator, denominator) score ratio for toggling HD/NF/CL.
+
+    Matches the replay's own client, ruleset, and scoring version:
+    - Stable ScoreV1: HD 1.06 (std/taiko/catch), NF 0.5
+    - Stable ScoreV2: HD 1.06 (std/taiko; catch/mania 1.0), NF 1.0
+    - Lazer < 30000017: HD 1.06 (std/taiko/catch), NF 0.5, CL 0.96
+    - Lazer >= 30000017 (std V2 calc): HD 1.04 (-0.02 only_fade / timing mods; 1.0 w/ BL),
+      NF 0.5, CL 0.96 (0.985 w/ classic_note_lock)
+    """
+    num = Decimal('1')
+    den = Decimal('1')
+
+    if replay.is_stable:
+        is_v2 = bool(replay.legacy_mods & SCORE_V2_LEGACY_BIT)
+        if is_v2:
+            hd_mult = Decimal('1.06') if replay.mode in (0, 1) else Decimal('1')
+            nf_mult = Decimal('1')
+        else:
+            hd_mult = Decimal('1.06') if replay.mode in (0, 1, 2) else Decimal('1')
+            nf_mult = Decimal('0.5')
+        if hd != replay.hd:
+            if hd:
+                num *= hd_mult
+            else:
+                den *= hd_mult
+        if nf != replay.nf:
+            if nf:
+                num *= nf_mult
+            else:
+                den *= nf_mult
+        return num, den
+
+    is_v2_calc = replay.version >= LAZER_MULTIPLIER_V2_VERSION
+    other_acrs = {m['acronym'] for m in replay.old_mods}
+    hd_mod = next((m for m in replay.old_mods if m['acronym'] == 'HD'), None)
+    cl_mod = next((m for m in replay.old_mods if m['acronym'] == 'CL'), None)
+
+    if nf != replay.nf:
+        nf_mult = Decimal('0.5')
+        if nf:
+            num *= nf_mult
+        else:
+            den *= nf_mult
+
+    if hd != replay.hd:
+        if hd:
+            num *= _lazer_hd_mult(replay.mode, is_v2_calc, {}, other_acrs)
+        else:
+            old_settings = hd_mod.get('settings') if isinstance(hd_mod, dict) and isinstance(hd_mod.get('settings'), dict) else {}
+            den *= _lazer_hd_mult(replay.mode, is_v2_calc, old_settings, other_acrs)
+
+    if cl != replay.cl:
+        if cl:
+            num *= _lazer_cl_mult(replay.mode, is_v2_calc, {})
+        else:
+            old_settings = cl_mod.get('settings') if isinstance(cl_mod, dict) and isinstance(cl_mod.get('settings'), dict) else {}
+            den *= _lazer_cl_mult(replay.mode, is_v2_calc, old_settings)
+
+    return num, den
+
+
 def patch_timestamp_bytes(raw: bytes, timestamp_at: int, timestamp_ticks: int) -> bytes:
     buf = bytearray(raw)
     struct.pack_into('<q', buf, timestamp_at, timestamp_ticks)
@@ -425,6 +522,18 @@ class Replay:
         return self.info is None
 
     @property
+    def nf(self) -> bool:
+        if self.is_stable:
+            return bool(self.legacy_mods & NO_FAIL_LEGACY_BIT)
+        return any(mod['acronym'] == 'NF' for mod in self.old_mods)
+
+    @property
+    def has_sudden_death(self) -> bool:
+        if self.legacy_mods & (SD_LEGACY_BIT | PF_LEGACY_BIT):
+            return True
+        return not self.is_stable and any(mod['acronym'] in ('SD', 'PF') for mod in self.old_mods)
+
+    @property
     def hd(self) -> bool:
         if self.is_stable:
             return bool(self.legacy_mods & HD_LEGACY_BIT)
@@ -461,7 +570,7 @@ class Replay:
         if not self.frames:
             raise ValueError('该回放缺少操作帧，无法转换。')
 
-        mod_bits &= ~(SCORE_V2_LEGACY_BIT | NO_FAIL_LEGACY_BIT)
+        mod_bits &= ~SCORE_V2_LEGACY_BIT
         mapping = COMMON_LEGACY_MODS | RULESET_LEGACY_MODS[self.mode]
         unsupported = mod_bits & ~sum(1 << bit for bit in mapping)
         if unsupported:
@@ -496,13 +605,16 @@ class Replay:
         username: str | None,
         hd: bool,
         cl: bool,
-        multiplier: Decimal = Decimal('1'),
+        nf: bool | None = None,
         convert_to_lazer: bool = False,
         rate_mod: str | None = None,
         unique: bool = False,
     ) -> Path:
         if not unique:
             self.check_destination(destination)
+        target_nf = self.nf if nf is None else nf
+        if target_nf and self.has_sudden_death:
+            raise ValueError('NF 与 SD / PF 不能同时使用。')
         original_rate_mod = self.rate_mod
         if rate_mod is not None and (original_rate_mod is None or rate_mod not in RATE_MODS):
             raise ValueError('仅支持已有 DT 或 NC 的回放在这两种模组间切换。')
@@ -527,7 +639,9 @@ class Replay:
 
         out.write(data[self.hash_end:self.score_at])
         score = struct.unpack_from('<i', data, self.score_at)[0]
-        score = (Decimal(score) * multiplier).to_integral_value(rounding=ROUND_HALF_EVEN)
+        num, den = compute_mod_score_ratio(self, hd=hd, nf=target_nf, cl=cl)
+        if num != den:
+            score = (Decimal(score) * num / den).to_integral_value(rounding=ROUND_HALF_EVEN)
         if not -(1 << 31) <= score < (1 << 31):
             raise ValueError('调整后的分数超出了回放文件可保存的范围。')
         out.write(struct.pack('<i', int(score)))
@@ -536,6 +650,8 @@ class Replay:
         mod_bits = self.legacy_mods
         if hd != self.hd:
             mod_bits = (mod_bits | HD_LEGACY_BIT) if hd else (mod_bits & ~HD_LEGACY_BIT)
+        if target_nf != self.nf:
+            mod_bits = (mod_bits | NO_FAIL_LEGACY_BIT) if target_nf else (mod_bits & ~NO_FAIL_LEGACY_BIT)
         if change_rate_mod:
             mod_bits = (mod_bits | DT_LEGACY_BIT) & ~NC_LEGACY_BIT
             if rate_mod == 'NC':
@@ -562,6 +678,8 @@ class Replay:
                 changes: dict[str, bool] = {}
                 if hd != self.hd:
                     changes['HD'] = hd
+                if target_nf != self.nf:
+                    changes['NF'] = target_nf
                 if cl != self.cl:
                     changes['CL'] = cl
                 if changes:
