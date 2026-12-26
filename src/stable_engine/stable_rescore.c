@@ -7,9 +7,6 @@
 
 #ifdef _WIN32
 #define _CRT_SECURE_NO_WARNINGS
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
-#include <windows.h>
 #include <fcntl.h>
 #include <io.h>
 #include <wchar.h>
@@ -2644,50 +2641,7 @@ static bool simulate_replay(Beatmap *m, const FrameList *frames, uint32_t mods, 
     return true;
 }
 
-#ifdef _WIN32
-static char *read_file_bounded_w(const wchar_t *path, size_t max_bytes, size_t *out_len) {
-    HANDLE h = CreateFileW(
-        path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-        NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL
-    );
-    if (h == INVALID_HANDLE_VALUE) return NULL;
-    LARGE_INTEGER sz;
-    if (!GetFileSizeEx(h, &sz) || sz.QuadPart < 0 || (uint64_t)sz.QuadPart > (uint64_t)max_bytes) {
-        CloseHandle(h);
-        return NULL;
-    }
-    size_t total = (size_t)sz.QuadPart;
-    char *buf = (char *)xmalloc(total + 1);
-    size_t done = 0;
-    while (done < total) {
-        DWORD chunk = (total - done > 0x40000000u) ? 0x40000000u : (DWORD)(total - done);
-        DWORD got = 0;
-        if (!ReadFile(h, buf + done, chunk, &got, NULL) || got == 0) {
-            free(buf);
-            CloseHandle(h);
-            return NULL;
-        }
-        done += (size_t)got;
-    }
-    CloseHandle(h);
-    buf[done] = '\0';
-    *out_len = done;
-    return buf;
-}
-
-static bool wstr_to_ascii(const wchar_t *src, char *dst, size_t cap) {
-    size_t i = 0;
-    while (src[i] != L'\0') {
-        if ((unsigned int)src[i] >= 0x80u || i + 1 >= cap) return false;
-        dst[i] = (char)src[i];
-        i++;
-    }
-    dst[i] = '\0';
-    return true;
-}
-#else
-static char *read_file_bounded(const char *path, size_t max_bytes, size_t *out_len) {
-    FILE *fp = fopen(path, "rb");
+static char *read_file_bounded_fp(FILE *fp, size_t max_bytes, size_t *out_len) {
     if (!fp) return NULL;
     if (fseek(fp, 0, SEEK_END) != 0) {
         fclose(fp);
@@ -2709,6 +2663,18 @@ static char *read_file_bounded(const char *path, size_t max_bytes, size_t *out_l
     buf[got] = '\0';
     *out_len = got;
     return buf;
+}
+
+#ifdef _WIN32
+static bool wstr_to_ascii(const wchar_t *src, char *dst, size_t cap) {
+    size_t i = 0;
+    while (src[i] != L'\0') {
+        if ((unsigned int)src[i] >= 0x80u || i + 1 >= cap) return false;
+        dst[i] = (char)src[i];
+        i++;
+    }
+    dst[i] = '\0';
+    return true;
 }
 #endif
 
@@ -2865,7 +2831,7 @@ int wmain(int argc, wchar_t **argv) {
         return 1;
     }
     size_t map_len = 0;
-    char *map_buf = read_file_bounded_w(argv[1], MAX_MAP_BYTES, &map_len);
+    char *map_buf = read_file_bounded_fp(_wfopen(argv[1], L"rb"), MAX_MAP_BYTES, &map_len);
     if (!map_buf) {
         fprintf(stderr, "could not read beatmap or beatmap too large\n");
         return 1;
@@ -2879,7 +2845,7 @@ int main(int argc, char **argv) {
         return 1;
     }
     size_t map_len = 0;
-    char *map_buf = read_file_bounded(argv[1], MAX_MAP_BYTES, &map_len);
+    char *map_buf = read_file_bounded_fp(fopen(argv[1], "rb"), MAX_MAP_BYTES, &map_len);
     if (!map_buf) {
         fprintf(stderr, "could not read beatmap or beatmap too large\n");
         return 1;
