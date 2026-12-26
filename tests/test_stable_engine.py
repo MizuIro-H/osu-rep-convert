@@ -9,9 +9,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from osu_rep_convert.mod_policy import EZ, NF, SD, SO, V2
+from osu_rep_convert.mod_policy import EZ, HD, NF, SD, SO, V2
 from osu_rep_convert.osr import DEFAULT_STABLE_VERSION, Replay, encode_stable_bytes, lzma_compress_for_osu
-from osu_rep_convert.stable_engine import simulate
+from osu_rep_convert.stable_engine import convert_to_stable, simulate
 
 
 def _make_osu(
@@ -295,6 +295,67 @@ class TestStableEngine(unittest.TestCase):
         frames.append((1000 + 8000 * 200 + 200, 256, 192, 0))
         with self.assertRaises(OverflowError):
             self._run_sim(osu, frames, mods=0)
+
+    def test_convert_to_stable_v2_hd_toggle(self) -> None:
+        osu = _make_osu(['256,192,1000,5,0,0:0:0:0:'], od=5.0, hp=2.0)
+        md5 = hashlib.md5(osu).hexdigest()
+        raw_frames = _encode_frames([
+            (0, 256, 192, 0),
+            (1000, 256, 192, 4),
+            (1020, 256, 192, 0),
+            (1300, 256, 192, 0),
+        ])
+        comp_frames = lzma_compress_for_osu(raw_frames)
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            map_path = root / 'single.osu'
+            map_path.write_bytes(osu)
+            out_dir = root / 'out'
+            out_dir.mkdir()
+
+            nm_rep = Replay.from_bytes(
+                encode_stable_bytes(
+                    mode=0,
+                    version=DEFAULT_STABLE_VERSION,
+                    beatmap_hash=md5,
+                    username='Tester',
+                    stats=(1, 0, 0, 1, 0, 0, 1_000_000, 1, 1),
+                    mods=V2,
+                    hp='',
+                    timestamp=638700000000000000,
+                    frames=comp_frames,
+                ),
+                path=root / 'nm.osr',
+            )
+            hd_res = convert_to_stable(nm_rep, out_dir, 'V2', hd=True, beatmap_path=map_path)
+            self.assertEqual(hd_res.stats[6], 1_060_000)
+            self.assertTrue(hd_res.mods & HD)
+
+            hd_rep = Replay.open(hd_res.output_path)
+            back_res = convert_to_stable(hd_rep, out_dir, 'V2', hd=False, beatmap_path=map_path)
+            self.assertEqual(back_res.stats[6], 1_000_000)
+            self.assertFalse(back_res.mods & HD)
+
+            nf_res = convert_to_stable(nm_rep, out_dir, 'V2', append_nf=True, beatmap_path=map_path)
+            self.assertEqual(nf_res.stats[6], 1_000_000)
+            self.assertTrue(nf_res.mods & NF)
+
+    def test_unicode_beatmap_path(self) -> None:
+        osu = _make_osu(['256,192,1000,5,0,0:0:0:0:'], od=5.0, hp=2.0)
+        md5 = hashlib.md5(osu).hexdigest()
+        points = [
+            (0, 256, 192, 0),
+            (1000, 256, 192, 4),
+            (1020, 256, 192, 0),
+            (1300, 256, 192, 0),
+        ]
+        rep = _replay_for_frames(md5, _encode_frames(points), mods=V2)
+        with TemporaryDirectory() as tmp:
+            map_path = Path(tmp) / 'map_🎵_中文.osu'
+            map_path.write_bytes(osu)
+            res = simulate(rep, map_path, V2, DEFAULT_STABLE_VERSION)
+            self.assertFalse(res.failed)
+            self.assertEqual(res.stats[6], 1_000_000)
 
 
 if __name__ == '__main__':

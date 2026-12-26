@@ -7,8 +7,12 @@
 
 #ifdef _WIN32
 #define _CRT_SECURE_NO_WARNINGS
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
 #include <fcntl.h>
 #include <io.h>
+#include <wchar.h>
 #endif
 
 #include <ctype.h>
@@ -2640,6 +2644,48 @@ static bool simulate_replay(Beatmap *m, const FrameList *frames, uint32_t mods, 
     return true;
 }
 
+#ifdef _WIN32
+static char *read_file_bounded_w(const wchar_t *path, size_t max_bytes, size_t *out_len) {
+    HANDLE h = CreateFileW(
+        path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL
+    );
+    if (h == INVALID_HANDLE_VALUE) return NULL;
+    LARGE_INTEGER sz;
+    if (!GetFileSizeEx(h, &sz) || sz.QuadPart < 0 || (uint64_t)sz.QuadPart > (uint64_t)max_bytes) {
+        CloseHandle(h);
+        return NULL;
+    }
+    size_t total = (size_t)sz.QuadPart;
+    char *buf = (char *)xmalloc(total + 1);
+    size_t done = 0;
+    while (done < total) {
+        DWORD chunk = (total - done > 0x40000000u) ? 0x40000000u : (DWORD)(total - done);
+        DWORD got = 0;
+        if (!ReadFile(h, buf + done, chunk, &got, NULL) || got == 0) {
+            free(buf);
+            CloseHandle(h);
+            return NULL;
+        }
+        done += (size_t)got;
+    }
+    CloseHandle(h);
+    buf[done] = '\0';
+    *out_len = done;
+    return buf;
+}
+
+static bool wstr_to_ascii(const wchar_t *src, char *dst, size_t cap) {
+    size_t i = 0;
+    while (src[i] != L'\0') {
+        if ((unsigned int)src[i] >= 0x80u || i + 1 >= cap) return false;
+        dst[i] = (char)src[i];
+        i++;
+    }
+    dst[i] = '\0';
+    return true;
+}
+#else
 static char *read_file_bounded(const char *path, size_t max_bytes, size_t *out_len) {
     FILE *fp = fopen(path, "rb");
     if (!fp) return NULL;
@@ -2664,6 +2710,7 @@ static char *read_file_bounded(const char *path, size_t max_bytes, size_t *out_l
     *out_len = got;
     return buf;
 }
+#endif
 
 static char *read_stdin_bounded(size_t max_bytes, size_t *out_len) {
 #ifdef _WIN32
@@ -2704,24 +2751,19 @@ static bool hex_eq_ci(const char *a, const char *b) {
     return true;
 }
 
-int main(int argc, char **argv) {
-    if (argc != 5) {
-        fprintf(stderr, "usage: stable-engine MAP.osu MD5 MODS STABLE_VERSION < decompressed-frames\n");
-        return 1;
-    }
-
-    const char *map_path = argv[1];
-    const char *expected_md5 = argv[2];
+static int run_cli(char *map_buf, size_t map_len, const char *expected_md5, const char *mods_arg, const char *ver_arg) {
     char *endp = NULL;
-    unsigned long mods_ul = strtoul(argv[3], &endp, 10);
-    if (!argv[3][0] || *endp != '\0' || mods_ul > 0xfffffffful) {
+    unsigned long mods_ul = strtoul(mods_arg, &endp, 10);
+    if (!mods_arg[0] || *endp != '\0' || mods_ul > 0xfffffffful) {
+        free(map_buf);
         fprintf(stderr, "invalid mods argument\n");
         return 1;
     }
     uint32_t mods = (uint32_t)mods_ul;
 
-    long ver_l = strtol(argv[4], &endp, 10);
-    if (!argv[4][0] || *endp != '\0' || ver_l < 20140721 || ver_l >= 30000000) {
+    long ver_l = strtol(ver_arg, &endp, 10);
+    if (!ver_arg[0] || *endp != '\0' || ver_l < 20140721 || ver_l >= 30000000) {
+        free(map_buf);
         fprintf(stderr, "unsupported Stable version\n");
         return 1;
     }
@@ -2733,16 +2775,11 @@ int main(int argc, char **argv) {
         ((mods & MOD_EZ) && (mods & MOD_HR)) ||
         ((mods & MOD_HT) && (mods & MOD_DT)) ||
         ((mods & MOD_NF) && (mods & MOD_SD))) {
+        free(map_buf);
         fprintf(stderr, "unsupported or incompatible Stable mods: 0x%x\n", mods);
         return 1;
     }
 
-    size_t map_len = 0;
-    char *map_buf = read_file_bounded(map_path, MAX_MAP_BYTES, &map_len);
-    if (!map_buf) {
-        fprintf(stderr, "could not read beatmap or beatmap too large\n");
-        return 1;
-    }
     char actual_md5[33];
     md5_hex((const uint8_t *)map_buf, map_len, actual_md5);
     if (!hex_eq_ci(actual_md5, expected_md5)) {
@@ -2813,3 +2850,40 @@ int main(int argc, char **argv) {
     map_free(&map);
     return 0;
 }
+
+#ifdef _WIN32
+int wmain(int argc, wchar_t **argv) {
+    if (argc != 5) {
+        fprintf(stderr, "usage: stable-engine MAP.osu MD5 MODS STABLE_VERSION < decompressed-frames\n");
+        return 1;
+    }
+    char md5_arg[64], mods_arg[64], ver_arg[64];
+    if (!wstr_to_ascii(argv[2], md5_arg, sizeof(md5_arg)) ||
+        !wstr_to_ascii(argv[3], mods_arg, sizeof(mods_arg)) ||
+        !wstr_to_ascii(argv[4], ver_arg, sizeof(ver_arg))) {
+        fprintf(stderr, "invalid command-line arguments\n");
+        return 1;
+    }
+    size_t map_len = 0;
+    char *map_buf = read_file_bounded_w(argv[1], MAX_MAP_BYTES, &map_len);
+    if (!map_buf) {
+        fprintf(stderr, "could not read beatmap or beatmap too large\n");
+        return 1;
+    }
+    return run_cli(map_buf, map_len, md5_arg, mods_arg, ver_arg);
+}
+#else
+int main(int argc, char **argv) {
+    if (argc != 5) {
+        fprintf(stderr, "usage: stable-engine MAP.osu MD5 MODS STABLE_VERSION < decompressed-frames\n");
+        return 1;
+    }
+    size_t map_len = 0;
+    char *map_buf = read_file_bounded(argv[1], MAX_MAP_BYTES, &map_len);
+    if (!map_buf) {
+        fprintf(stderr, "could not read beatmap or beatmap too large\n");
+        return 1;
+    }
+    return run_cli(map_buf, map_len, argv[2], argv[3], argv[4]);
+}
+#endif

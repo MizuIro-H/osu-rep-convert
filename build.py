@@ -33,7 +33,7 @@ def build_stable_engine() -> Path:
 
     cmd = [gcc, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-s']
     if sys.platform == 'win32':
-        cmd.extend(['-static', '-mfpmath=sse', '-msse2'])
+        cmd.extend(['-static', '-municode', '-mfpmath=sse', '-msse2'])
     cmd.extend(['-o', str(output), str(STABLE_SRC), '-lm'])
     print('Running:', ' '.join(cmd))
     subprocess.run(cmd, check=True)

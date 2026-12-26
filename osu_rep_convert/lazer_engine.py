@@ -133,7 +133,7 @@ def convert_to_lazer(
     *,
     username: str | None = None,
     hd: bool | None = None,
-    cl: bool = False,
+    cl: bool | None = None,
     rate_mod: str | None = None,
     beatmap_path: Path | None = None,
     engine_dir: Path | None = None,
@@ -146,6 +146,7 @@ def convert_to_lazer(
     if engine is None:
         raise ValueError('未找到本机 osu!lazer 安装目录，请设置 OSU_LAZER_DIR 或使用图形界面选择。')
     destination = output_dir / f'{replay.path.stem}_lazer.osr'
+    effective_cl = (False if replay.is_stable else replay.cl) if cl is None else cl
     job = LazerRescoreJob(
         replay,
         destination,
@@ -153,7 +154,7 @@ def convert_to_lazer(
         engine,
         username=replay.username if username is None else username,
         hd=replay.hd if hd is None else hd,
-        cl=cl,
+        cl=effective_cl,
         rate_mod=rate_mod,
         unique=True,
         simulation_step=simulation_step,

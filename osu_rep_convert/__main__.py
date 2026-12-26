@@ -31,7 +31,9 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument('--map', type=Path, help='Explicit .osu or .osz beatmap path')
     parser.add_argument('--target', choices=('V1', 'V2'), default='V2', help='Stable scoring ruleset')
     parser.add_argument('--append-nf', action='store_true', help='Append No Fail for Stable export')
-    parser.add_argument('--cl', action='store_true', help='Enable Classic mod for Lazer export')
+    cl_grp = parser.add_mutually_exclusive_group()
+    cl_grp.add_argument('--cl', action='store_true', help='Enable Classic mod (Lazer)')
+    cl_grp.add_argument('--no-cl', action='store_true', help='Disable Classic mod (Lazer)')
     parser.add_argument('--username', help='Override player username')
     hd_grp = parser.add_mutually_exclusive_group()
     hd_grp.add_argument('--hd', action='store_true', help='Enable Hidden mod')
@@ -58,6 +60,7 @@ def main(argv: list[str] | None = None) -> int:
 
     replay = Replay.open(args.replay)
     hd_override: bool | None = True if args.hd else (False if args.no_hd else None)
+    cl_override: bool | None = True if args.cl else (False if args.no_cl else None)
 
     if args.info:
         payload = {
@@ -109,7 +112,7 @@ def main(argv: list[str] | None = None) -> int:
             out_dir,
             username=args.username,
             hd=hd_override,
-            cl=args.cl,
+            cl=cl_override,
             rate_mod=args.rate_mod,
             beatmap_path=args.map,
         )
@@ -121,14 +124,23 @@ def main(argv: list[str] | None = None) -> int:
         if dest is None:
             suffix = 'lazer_meta' if args.convert_header else 'edited'
             dest = replay.path.with_stem(f'{replay.path.stem}_{suffix}')
+        if cl_override is not None:
+            edit_cl = cl_override
+        elif args.convert_header:
+            edit_cl = False
+        elif not replay.is_stable:
+            edit_cl = replay.cl
+        else:
+            edit_cl = True
         saved = replay.save_edited(
             dest,
             username=replay.username if args.username is None else args.username,
             hd=replay.hd if hd_override is None else hd_override,
-            cl=args.cl if args.convert_header or not replay.is_stable else True,
+            cl=edit_cl,
             multiplier=Decimal(args.multiplier),
             convert_to_lazer=args.convert_header,
             rate_mod=args.rate_mod,
+            unique=(args.output is None),
         )
         print(saved)
         return 0

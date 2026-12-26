@@ -13,7 +13,7 @@ from tempfile import TemporaryDirectory
 from typing import Callable
 
 from osu_rep_convert.beatmaps import find_beatmap_by_md5, is_protected_game_dir
-from osu_rep_convert.mod_policy import NF, V2, format_mod_names, resolve_stable_target_mods
+from osu_rep_convert.mod_policy import HD, NF, V2, format_mod_names, resolve_stable_target_mods
 from osu_rep_convert.osr import DEFAULT_STABLE_VERSION, V1_OVERFLOW_MESSAGE, Replay
 
 ENGINE_TIMEOUT = 120
@@ -155,7 +155,8 @@ def convert_to_stable(
 
         if orig_result is not None and orig_target == target and target_mods != replay.legacy_mods:
             same_judgements = result.stats[:6] + result.stats[7:] == orig_result.stats[:6] + orig_result.stats[7:]
-            if not same_judgements or (target == 'V2' and result.stats[6] != orig_result.stats[6]):
+            same_v2_mult = ((target_mods ^ replay.legacy_mods) & HD) == 0
+            if not same_judgements or (target == 'V2' and same_v2_mult and result.stats[6] != orig_result.stats[6]):
                 raise ValueError('修改模组后的判定、连击或 ScoreV2 总分出现意外差异，已停止保存。')
 
         report('正在保存新的 Stable 回放…')
